@@ -1354,6 +1354,29 @@ sub edit_cache_save
   my $self      = shift;
 
 #- already checked in check_edit_cache_sid  return undef unless $self->{ 'EDIT_CACHE_SID' };
+  # TODO: REVIEW: this early return is NOT a duplicate of __check_edit_cache_sid(),
+  # it was added by 36875b6 (2019, fixed-cache-less-update-s) and commented out
+  # by a2970e8 (2026-11-10) as "already checked". sub_update() and others call
+  # edit_cache_save() always, but EDIT_CACHE_SID is set only if the client sent
+  # EDIT_SID (__sub_attach_edit_cache_sid_to_rec()), so every update without an
+  # edit session boomed. no edit session means nothing to save, not an error.
+  # edit_cache_get() still booms, reading the cache without a session is an error.
+  # review: should callers check for EDIT_CACHE_SID instead, or keep it here?
+  #
+  # 20261124-005832.345 <0.007> App.pm[22804]{10568} error: XTYPE [U] XSTATUS [E_INTERNAL: exception [this record does not have EDIT_CACHE_SID so cache data is disabled
+  #       [22804] 1: Exception::Sink::boom                                 /home/cade/pro/decor//core/lib/Decor/Core/DB/Record.pm line 1204
+  #       [22804] 2: Decor::Core::DB::Record::__check_edit_cache_sid       /home/cade/pro/decor//core/lib/Decor/Core/DB/Record.pm line 1357
+  #       [22804] 3: Decor::Core::DB::Record::edit_cache_save              /home/cade/pro/decor//core/lib/Decor/Core/Subs.pm line 1439
+  #       [22804] 4: Decor::Core::Subs::sub_update                         /home/cade/pro/decor//core/lib/Decor/Core/Subs.pm line 179
+  #       [22804] 5: Decor::Core::Subs::subs_process_xt_message            /home/cade/pro/decor//core/lib/Decor/Core/Net/Server/App.pm line 25
+  #       [22804] 6: Decor::Core::Net::Server::App::on_process_xt_message  /home/cade/pro/decor//core/lib/Decor/Core/Net/Server.pm line 149
+  #       [22804] 7: (eval)                                                /home/cade/pro/decor//core/lib/Decor/Core/Net/Server.pm line 148
+  #       [22804] 8: Decor::Core::Net::Server::on_process                  /usr/local/share/perl/5.40.1/Net/Waiter.pm line 427
+  #       [22804] 9: Net::Waiter::__run_preforked_child                    /usr/local/share/perl/5.40.1/Net/Waiter.pm line 385
+  #       [22804] 10: Net::Waiter::__run_prefork                            /usr/local/share/perl/5.40.1/Net/Waiter.pm line 150
+  #       [22804] 11: Net::Waiter::run                                      /usr/local/decor/core/bin/decor-core-app-server.pl line 315
+  # ]] XREF [FJ76-TL0K]
+  return undef unless $self->{ 'EDIT_CACHE_SID' };
   $self->__check_edit_cache_sid();
   return unless $self->{ 'EDIT_CACHE_SID:MODIFIED' } > 0;
   $self->{ 'EDIT_CACHE_SID:MODIFIED' } = 0;

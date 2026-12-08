@@ -17,9 +17,9 @@ use Data::Dumper;
 use Exception::Sink;
 use Data::Tools;
 use Data::Tools::Process;
-use Data::Tools::Socket 1.55;
-use Data::Tools::Socket::Protocols 1.55;
-use Data::Tools::Socket::Err 1.55;
+use Net::Tools::Socket 1.60;
+use Net::Tools::Socket::Protocols 1.60;
+use Net::Tools::Socket::Err 1.60;
 use Net::Waiter 1.02;
 use Socket qw( IPPROTO_TCP TCP_NODELAY );
 

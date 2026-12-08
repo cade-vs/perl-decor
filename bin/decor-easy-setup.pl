@@ -37,7 +37,7 @@ chmod( 01777, $easy_var );
 
 -d $easy_var or die "cannot create [$easy_var] $!\n";
 
-for my $pmod ( qw( perl-web-reactor perl-data-tools perl-exception-sink js-vframe ) )
+for my $pmod ( qw( perl-web-reactor perl-data-tools perl-net-tools perl-data-tools-process perl-exception-sink js-vframe ) )
   {
   print "\n\nUPDATING GIT REPO: $pmod...\n\n";
   
@@ -68,6 +68,11 @@ if( ! -e 'Exception' )
   symlink( "$easy_dir/perl-exception-sink/lib/Exception", 'Exception' ) or die $!;
   }
   
+# Net::Tools (Net/) and Data::Tools::Process (Data/Tools/Process*) cannot be
+# symlinked here, Net/ and Data/ are shared with other packages, so their lib
+# dirs go to PERLLIB
+my $easy_perllib = join ':', $easy_lib, map { "$easy_dir/$_/lib" } qw( perl-net-tools perl-data-tools-process );
+
 
 
 
@@ -79,7 +84,7 @@ Decor Easy Setup Done.
 you should export:
 
     export DECOR_CORE_ROOT="$root"
-    export PERLLIB="\$PERLLIB:$easy_lib"
+    export PERLLIB="\$PERLLIB:$easy_perllib"
 
 to install http index.cgi use:
 

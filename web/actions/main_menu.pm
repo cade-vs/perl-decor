@@ -107,7 +107,9 @@ sub main
     elsif( $type eq 'ACTION' )
       {
       my $action  = $item->{ 'ACTION'  };
-      $link = "<reactor_new_a=?action=$action $menu_args>$label</a>";
+#-      $link = "<reactor_new_a=?action=$action $menu_args>$label</a>"; #cc20261208
+      # none, as the other top menu items: only action=..., no _R and no _PN taken from the current page (an audit page gave home the audit layout) #cc20261208
+      $link = "<reactor_none_a=?action=$action $menu_args>$label</a>"; #cc20261208
       }
     else
       {

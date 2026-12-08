@@ -14,7 +14,7 @@ use open ':std', ':encoding(UTF-8)';
 
 use Data::Tools;
 use Data::Tools::Process 1.51;
-use Data::Tools::Socket::Protocols 1.55;
+use Net::Tools::Socket::Protocols 1.60;
 
 use Decor::Core::Env;
 use Decor::Core::Boot;
@@ -234,7 +234,7 @@ if( $opt_preload )
 my %srv_opt = (
 
               PORT    => $opt_listen_port,
-              NO_FORK => $opt_no_fork,
+              NOFORK  => $opt_no_fork,
               PREFORK => $opt_prefork,
               MAXFORK => $opt_maxfork,
               
