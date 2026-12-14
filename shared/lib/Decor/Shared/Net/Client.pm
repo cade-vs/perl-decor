@@ -18,6 +18,7 @@ use IO::Socket::INET;
 use Socket qw( IPPROTO_TCP TCP_NODELAY );
 use Data::Tools 1.47;
 use Net::Tools::Socket 1.60;
+use Net::Tools::Socket::Err 1.60;
 use Net::Tools::Socket::Protocols 1.60;
 use Exception::Sink;
 use Data::Dumper;
@@ -189,7 +190,7 @@ sub tx_msg
   delete $mi->{ '___SEND_FILE_SIZE' };
   delete $mi->{ '___RECV_FILE_HAND' };
 
-  my $ptype = 's'; # FIXME: config?
+  my $ptype = 'j'; # FIXME: config?
 
   my $mi_res = socket_protocol_write_message( $socket, $ptype, $mi, $timeout );
   if( ! $mi_res )

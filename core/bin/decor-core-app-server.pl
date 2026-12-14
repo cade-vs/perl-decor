@@ -15,6 +15,7 @@ use open ':std', ':encoding(UTF-8)';
 use Data::Tools;
 use Data::Tools::Process 1.51;
 use Net::Tools::Socket::Protocols 1.60;
+use Net::Waiter 2.21; #cc20261214 server (supervisor), connections are handled by the WORKER class
 
 use Decor::Core::Env;
 use Decor::Core::Boot;
@@ -26,6 +27,17 @@ use Decor::Core::Net::Server::App;
 use Decor::Shared::Utils;
 
 INIT { $| = 1; }
+
+#cc20261214 Net::Waiter 2.x server with Decor logging (fork errors, listen
+#cc20261214 socket errors etc. go to the Decor log instead of STDERR)
+{
+package Decor::Core::Net::Waiter;
+use parent -norequire, qw( Net::Waiter );
+use Decor::Core::Log;
+
+sub log       { shift; de_log( $_ )       for @_; }
+sub log_debug { shift; de_log_debug( $_ ) for @_; }
+}
 
 my $DEFAULT_SERVER_MODULE_PREFIX = "Decor::Core::Net::Server::";
 my $DEFAULT_SERVER_MODULE        = "App";
@@ -99,9 +111,9 @@ while( @ARGV )
     print "status: option: run in foreground (no fork) mode\n";
     next;
     }
-  if( /^-k\z/ )
+  if( /^-k(\d+)?\z/ )
     {
-    $opt_prefork = shift;
+    $opt_prefork = $1 // shift;
     print "status: option: run in prefork mode, spawning initial $opt_prefork processes\n";
     next;
     }
@@ -113,7 +125,7 @@ while( @ARGV )
     }
   if( /^-p(\d+)?\z/ )
     {
-    $opt_listen_port = $1 || shift;
+    $opt_listen_port = $1 // shift;
     print "status: option: listening on port [$opt_listen_port]\n";
     next;
     }
@@ -226,8 +238,8 @@ if( $opt_preload )
     {
     print "error: invalid application name [$opt_app_name]\n";
     exit 1;
-    }  
-  }  
+    }
+  }
 
 #-----------------------------------------------------------------------------
 
@@ -237,7 +249,7 @@ my %srv_opt = (
               NOFORK  => $opt_no_fork,
               PREFORK => $opt_prefork,
               MAXFORK => $opt_maxfork,
-              
+
               %opt_ssl
 
               );
@@ -284,19 +296,19 @@ if( -e $pid_root )
     else
       {
       unlink( $pid_root );
-      }  
-    }  
+      }
+    }
   }
 else
   {
   exit(212) if $opt_stop and ! $opt_restart;
-  }  
+  }
 
 eval
   {
   require $server_file;
   };
-if( $@ )  
+if( $@ )
   {
   print "error: cannot load server module [$server_pkg] from file [$server_file] reason [$@]\n";
   exit(111);
@@ -310,9 +322,15 @@ pidfile_create( $pid_root );
 $srv_opt{ 'PID_ROOT' } = $pid_root;
 
 print "status: server started with pid [$$]\n";
-my $server = new $server_pkg %srv_opt;
+use Data::Dumper;
+print Dumper( \%srv_opt );
+#-my $server = new $server_pkg %srv_opt; #cc20261214
+#cc20261214 Net::Waiter 2.x: server and worker are separate, $server_pkg is
+#cc20261214 the worker class (Net::Waiter::Worker subclass), all options,
+#cc20261214 PID_ROOT too, are passed to the worker objects
+$srv_opt{ 'WORKER' } = $server_pkg;
 
-my $err = $server->run();
+my $err = Decor::Core::Net::Waiter->new( %srv_opt )->run();
 print "error: cannot open server port [$opt_listen_port]\n" if $err;
 
 print "status: exit\n" if $err;

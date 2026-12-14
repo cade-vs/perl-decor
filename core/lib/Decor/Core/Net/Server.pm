@@ -20,7 +20,9 @@ use Data::Tools::Process;
 use Net::Tools::Socket 1.60;
 use Net::Tools::Socket::Protocols 1.60;
 use Net::Tools::Socket::Err 1.60;
-use Net::Waiter 1.02;
+#-use Net::Waiter 1.02; #cc20261214 connection handling moved to Net::Waiter::Worker (Net::Waiter 2.x)
+use Net::Waiter::Worker 2.21; #cc20261214 this class is now Net::Waiter 2.x worker, not the server
+use Data::Tools::Process::Sigs 1.65; #cc20261214 sig_ignore() before exit() in the idle alarm handler
 use Socket qw( IPPROTO_TCP TCP_NODELAY );
 
 use Decor::Core::DSN;
@@ -28,7 +30,11 @@ use Decor::Core::Log;
 use Decor::Core::Subs::Env;
 use Decor::Shared::Utils; # de_create_random_id() # cc20261110-1
 
-use parent qw( Net::Waiter );
+#-use parent qw( Net::Waiter ); #cc20261214
+#cc20261214 Net::Waiter 2.x: the server (Net::Waiter) only listens and forks,
+#cc20261214 connections are handled by its WORKER class, which is this one
+#cc20261214 (and subclasses: App etc.), see decor-core-app-server.pl
+use parent qw( Net::Waiter::Worker );
 
 my $SOCKET_TIMEOUT = 60;
 my $SERVER_IDLE_EXIT_ALARM     =  5*60; # seconds
@@ -54,11 +60,47 @@ sub on_accept_ok
   my $peerhost = $sock->peerhost();
   my $peerport = $sock->peerport();
   de_log( "status: client connected from $peerhost:$peerport" );
-  if( $self->ssl_in_use() )
-    {
-    my $cn = $self->get_client_socket()->peer_certificate( 'cn' );
-    de_log_debug( "peer certificate COMMON NAME [$cn]\n" );
-    }
+#cc20261214 peer certificate moved to on_process(): Net::Waiter 2.x calls
+#cc20261214 on_accept_ok() before the SSL handshake, there is no certificate yet
+#-  if( $self->ssl_in_use() )
+#-    {
+#-    my $cn = $self->get_client_socket()->peer_certificate( 'cn' );
+#-    de_log_debug( "peer certificate COMMON NAME [$cn]\n" );
+#-    }
+}
+
+#cc20261214 Net::Waiter 2.x reports SSL handshake errors and timeouts here
+sub on_ssl_error
+{
+  my $self = shift;
+  my $err  = shift;
+
+  de_log( "error: SSL handshake failed: $err" );
+}
+
+#cc20261214 Net::Waiter 2.x PREFORK mode: accept errors are reported by the worker
+sub on_accept_error
+{
+  my $self = shift;
+  my $err  = shift;
+
+  de_log( "error: accept failed: $err" );
+}
+
+#cc20261214 Net::Waiter::Worker messages go to the Decor log, not STDERR
+sub log
+{
+  my $self = shift;
+
+  de_log( $_ ) for @_;
+}
+
+#cc20261214 Net::Waiter::Worker debug messages go to the Decor debug log
+sub log_debug
+{
+  my $self = shift;
+
+  de_log_debug( $_ ) for @_;
 }
 
 sub on_process_xt_message
@@ -75,8 +117,8 @@ sub on_process_begin_reset
   my $self = shift;
   my $socket = shift;
 
-  # usually nothing...
-  return 1;
+  boom "on_process_begin_reset() must be reimplemented in current class";
+  return undef;
 }
 
 sub on_process
@@ -86,6 +128,14 @@ sub on_process
 
   # TODO: re/init app name and root
   de_log_debug( "client connected, begin reset & starting main loop..." );
+
+  #cc20261214 moved from on_accept_ok(), the SSL handshake is done now
+  if( $self->ssl_in_use() )
+    {
+    my $cn = $socket->peer_certificate( 'cn' );
+    de_log_debug( "peer certificate COMMON NAME [$cn]\n" );
+    }
+
   $self->on_process_begin_reset( $socket );
 
   my $mc =  0; # message counter
@@ -93,7 +143,10 @@ sub on_process
   my $mo = {}; # output message
   while(4)
     {
-    if( $self->{ 'BREAK_MAIN_LOOP' } )
+#-    if( $self->{ 'BREAK_MAIN_LOOP' } )
+    #cc20261214 Net::Waiter 2.x signal handlers only count signals, check_signals()
+    #cc20261214 runs HUP/USR callbacks and break_main_loop() for INT/TERM
+    if( $self->check_signals() )
       {
       de_log_debug( "exiting main loop..." );
       last;
@@ -113,7 +166,7 @@ sub on_process
         {
         de_log( "error: cannot read incoming XTYPE message: $SOCK_ERRSTR" );
         }
-      return;
+      return 1;
       }
 
     $mi = { 'XT_BINDATA' => $mi } if $ptype eq 'b';
@@ -126,7 +179,7 @@ sub on_process
     if( ! $mi or ref( $mi ) ne 'HASH' )
       {
       de_log( "error: invalid or empty XTYPE incoming message received" );
-      return;
+      return 2;
       #$self->break_main_loop();
       #next;
       }
@@ -159,7 +212,7 @@ sub on_process
       if( $@ )
         {
         de_log( "error: DSN ROLLBACK exception [$@]" );
-        return;
+        return undef; # exit process, force respawn and DB reconnect
         }
       }
     elsif( ! subs_in_manual_transaction() )
@@ -168,7 +221,7 @@ sub on_process
       if( $@ )
         {
         de_log( "error: DSN COMMIT exception [$@]" );
-        return;
+        return undef; # exit process, force respawn and DB reconnect
         }
       }
 
@@ -213,7 +266,7 @@ sub on_process
     if( ! $mo_res )
       {
       de_log( "error: error sending outgoing XTYPE message: $SOCK_ERRSTR, breaking main loop..." );
-      return;
+      return 4;
       #$self->break_main_loop();
       #next;
       }
@@ -239,6 +292,8 @@ sub on_process
       }
     }
   de_log_debug( "main loop did exit\n" );
+
+  return 100;
 }
 
 #-----------------------------------------------------------------------------
@@ -246,6 +301,7 @@ sub on_process
 sub server_idle_exit_handler
 {
   de_log( "status: server idle exit alarm triggered [$SERVER_IDLE_EXIT_ALARM] sec, breaking main loop" );
+  sig_ignore( 'SIGSET_CTRL' ); #cc20261214 Net::Waiter 2.x: protect END blocks from TERM sent by the server on stop
   exit;
 }
 
@@ -281,7 +337,8 @@ sub server_idle_end
 
 #-----------------------------------------------------------------------------
 
-sub on_child_start
+#-sub on_child_start #cc20261214 renamed to on_start() in Net::Waiter::Worker 2.x
+sub on_start
 {
   my $self = shift;
 
@@ -290,7 +347,8 @@ sub on_child_start
   pidfile_create( "$pid_root.d/$$" );
 }
 
-sub on_child_exit
+#-sub on_child_exit #cc20261214 renamed to on_exit() in Net::Waiter::Worker 2.x
+sub on_exit
 {
   my $self = shift;
 
