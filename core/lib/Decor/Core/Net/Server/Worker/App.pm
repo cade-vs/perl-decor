@@ -7,13 +7,19 @@
 ##  LICENSE: GPLv2
 ##
 ##############################################################################
-package Decor::Core::Net::Server::App;
+package Decor::Core::Net::Server::Worker::App;
 use strict;
 use Exception::Sink;
 use Decor::Core::Subs;
 use Decor::Core::Log;
 
-use parent qw( Decor::Core::Net::Server );
+use parent qw( Decor::Core::Net::Server::Worker );
+
+sub on_start
+{
+  my $self = shift;
+  de_set_log_prefix( "Decor::Core::Net::Server::Worker::App" );
+}
 
 sub on_process_xt_message
 {

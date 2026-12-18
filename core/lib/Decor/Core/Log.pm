@@ -53,7 +53,7 @@ our @EXPORT = qw(
                 );
 
 our $DE_LOG_TO_STDERR       = 0;
-our $DE_LOG_TO_FILES        = 1;
+our $DE_LOG_TO_FILES        = 2; # 0 disable files, 1 log to split files, 2 log to single global file
 our $DE_LOG_MAX_REPEAT_MSG  = 32;
 our $DE_LOG_STDERR_COLORS   = 0;
 

@@ -11,19 +11,19 @@
 ##  eXecType Message Server
 ##
 ##############################################################################
-package Decor::Core::Net::Server;
+package Decor::Core::Net::Server::Worker;
 use strict;
 use Data::Dumper;
+use Socket qw( IPPROTO_TCP TCP_NODELAY );
+
 use Exception::Sink;
 use Data::Tools;
 use Data::Tools::Process;
+use Data::Tools::Process::Sigs 1.65; #cc20261214 sig_ignore() before exit() in the idle alarm handler
 use Net::Tools::Socket 1.60;
 use Net::Tools::Socket::Protocols 1.60;
 use Net::Tools::Socket::Err 1.60;
-#-use Net::Waiter 1.02; #cc20261214 connection handling moved to Net::Waiter::Worker (Net::Waiter 2.x)
 use Net::Waiter::Worker 2.21; #cc20261214 this class is now Net::Waiter 2.x worker, not the server
-use Data::Tools::Process::Sigs 1.65; #cc20261214 sig_ignore() before exit() in the idle alarm handler
-use Socket qw( IPPROTO_TCP TCP_NODELAY );
 
 use Decor::Core::DSN;
 use Decor::Core::Log;
@@ -46,6 +46,12 @@ my $SERVER_IDLE_EXIT_ALARM_MAX = 15*60; # seconds
 #cc20261217 (idle alarm exit(), die), only KILL leaves the file behind
 my $WORKER_PID_FILE;
 my $WORKER_PID_OWNER;
+
+sub on_start
+{
+  my $self = shift;
+  de_set_log_prefix( "Decor::Core::Net::Server::Worker" );
+}
 
 sub break_main_loop
 {

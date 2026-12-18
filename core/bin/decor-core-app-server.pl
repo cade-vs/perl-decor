@@ -29,13 +29,14 @@ use Decor::Core::Log;
 use Decor::Core::DSN;
 use Decor::Core::Subs;
 use Decor::Core::Net::Waiter;
-use Decor::Core::Net::Server::App;
+use Decor::Core::Net::Server::Worker;
+use Decor::Core::Net::Server::Worker::App;
 use Decor::Shared::Utils;
 
 INIT { $| = 1; }
 
-my $DEFAULT_SERVER_MODULE_PREFIX = "Decor::Core::Net::Server::";
-my $DEFAULT_SERVER_MODULE        = "App";
+my $DEFAULT_SERVER_MODULE_PREFIX = "Decor::Core::Net::Server"; # it is really worker module prefix...
+my $DEFAULT_WORKER_MODULE        = "App";
 
 my $opt_app_name;
 my $opt_no_fork = 0;
@@ -46,7 +47,7 @@ my $opt_stop    = 0;
 my $opt_restart = 0;
 my $opt_listen_port = 42000;
 my $opt_net_protocols = 'bjs'; # TODO: configuring the network server protocols (only -t now, no config file setting, see socket_protocols_allow())
-my $server_module = $DEFAULT_SERVER_MODULE;
+my $worker_module = $DEFAULT_WORKER_MODULE;
 my %opt_ssl;
 
 my $opt_daemonize;
@@ -71,22 +72,30 @@ options:
                   b=binary p=storable (unsafe, trusted clients only)
                   * = all except p, *p = all
     -d         -- increase DEBUG level (can be used multiple times)
-    -r         -- log to STDERR
-    -rr        -- log to both files and STDERR
-    -rc        -- use ANSI-colored STDERR log messages (same as -rrc)
-    -g         -- use single log file (no detail split)
-    -u srvmod  -- server module (default: App) AVOID IF UNSURE!
+    -r[rsfc]   -- log to STDERR, extra flags can be combined (-rrc, -rsf):
+                  r = also log to the single global log file
+                  s = also log to split log files
+                      (one per message type plus the global one), implies r
+                  f = files only, no STDERR: implies r, can be used with s
+                  c = use ANSI-colored log messages to any/all output
+                  no -r logs only to the single global log file, no colors
+    -u wrkmod  -- server worker module (default: App) AVOID IF UNSURE!
     -sc cert   -- file with SSL/X509 certificate
     -sk key    -- file with SSL/X509 certificate key
     -su bundle -- file with trusted SSL/X509 certificate issuers
                   if -su given, all clients' certificates will be verified!
     -z         -- daemonize process (detach from controlling terminal)
-    -stop      -- same <app,srvmod,port> server will be stopped only
+    -stop      -- same <app,wrkmod,port> server will be stopped only
     -restart   -- same as -stop but current server will be started
     --         -- end of options
 notes:
-  * each server serves only one application, given with -e or -E
   * options cannot be grouped: -fd is invalid, correct is: -f -d
+  * each server serves only one application, given with -e or -E
+  * -e will reload app data on each request in forking mode (dev mode)
+  * -e in prefork mode enables lazy loading but no reload in the same worker
+  * -r   is more like debug facility, enables STDERR
+  * -rfc enables only log file but with colors
+  * -rsc enables splot log files, STDERR and colors for all
 END
 
 if( @ARGV == 0 )
@@ -137,27 +146,29 @@ while( @ARGV )
     }
   if( /^-u\z/ )
     {
-    $server_module = shift;
+    $worker_module = shift;
     # $server_module = uc( substr( $server_module, 0, 1 ) ) . lc( substr( $server_module, 1 ) );
     #-die "invalid server module name [$server_module] check -u parameter!\n" unless de_check_pkg_name( $server_module );
-    die "error: invalid or missing server module name [$server_module] for -u\n" unless de_check_pkg_name( $server_module ); #cc20261218 error: prefix, as the other option errors
-    print "status: option: using server module [$DEFAULT_SERVER_MODULE_PREFIX$server_module]\n";
+    die "error: invalid or missing server worker module name [$worker_module] for -u\n" unless de_check_pkg_name( $worker_module );
+    print "status: option: using server worker module [${DEFAULT_SERVER_MODULE_PREFIX}::Worker::$worker_module]\n";
     next;
     }
-  if( /^-r(r)?(c)?\z/ )
+  if( /^-r([rcsf]*)\z/ )
     {
-    # FIXME: cleanup logic
-    $DE_LOG_TO_STDERR = 1;
-    $DE_LOG_TO_FILES  = ( $1 or $2 ) ? 1 : 0; # -rc is the same as -rrc, see help
-    $DE_LOG_STDERR_COLORS = $2 ? 1 : 0;
-    print "status: option: forwarding logs to STDERR\n";
-    next;
-    }
-  if( /^-g\z/ )
-    {
-    # FIXME: cleanup logic
-    $DE_LOG_TO_FILES  = 2;
-    print "status: option: using single log file\n"; #cc20261218 as the other options
+    my $rflags = $1;
+    $DE_LOG_TO_STDERR     = 1;
+    $DE_LOG_TO_FILES      = 0;
+    $DE_LOG_STDERR_COLORS = 0;
+
+    $DE_LOG_TO_FILES      = 2 if index( $rflags, 'f' ) >= 0 and $DE_LOG_TO_FILES == 0; # disable STDERR log and enable global log
+    $DE_LOG_TO_STDERR     = 0 if index( $rflags, 'f' ) >= 0; # disable STDERR log
+    $DE_LOG_TO_FILES      = 2 if index( $rflags, 'r' ) >= 0; # enable log to files
+    $DE_LOG_TO_FILES      = 1 if index( $rflags, 's' ) >= 0; # enable split files
+    $DE_LOG_STDERR_COLORS = 1 if index( $rflags, 'c' ) >= 0; # enable colors for all logs
+
+    #-print "status: option: forwarding logs to STDERR\n";
+    print "status: option: forwarding logs to STDERR\n" if $DE_LOG_TO_STDERR; #cc20261218 not with -rf (files only)
+    print "status: option: logging to " . ( $DE_LOG_TO_FILES == 1 ? "split log files" : "single global log file" ) . "\n" if $DE_LOG_TO_FILES; #cc20261218
     next;
     }
   if( /^-t\z/ )
@@ -294,13 +305,16 @@ my %srv_opt = (
 de_boot( APP_NAME => $opt_app_name );
 socket_protocols_allow( $opt_net_protocols );
 
-my $server_pkg  = "$DEFAULT_SERVER_MODULE_PREFIX$server_module";
-my $server_file = perl_package_to_file( $server_pkg );
+my $server_file = perl_package_to_file( $DEFAULT_SERVER_MODULE_PREFIX );
+my $server_pkg  = "${DEFAULT_SERVER_MODULE_PREFIX}::Worker::";
+my $worker_pkg  = "$server_pkg$worker_module";
+my $worker_file = perl_package_to_file( $worker_pkg );
+my $log_prefix  = substr( $server_file, 0, length( $server_file ) - 3 );
 
-de_set_log_prefix( perl_package_to_file( $server_module ) );
+de_set_log_prefix( $DEFAULT_SERVER_MODULE_PREFIX );
 
 my $root = de_root();
-my $pid_file = "$root/var/core/$opt_app_name\_$</pid/app_server/$server_pkg.port$opt_listen_port";
+my $pid_file = "$root/var/core/$opt_app_name\_$</pid/app_server/$worker_pkg.port$opt_listen_port";
 
 if( -e $pid_file )
   {
@@ -308,11 +322,11 @@ if( -e $pid_file )
 
   if( ! $opt_stop and ! $opt_restart and $opid > 0 and ( kill( 0, $opid ) || $! == EPERM ) )
     {
-    print "status: server [$server_pkg] is already RUNNING with pid [$opid] pid file [$pid_file]\n";
+    print "status: server [$worker_pkg] is already RUNNING with pid [$opid] pid file [$pid_file]\n";
     exit(221);
     }
 
-  print "status: stopping server [$server_pkg] pid [$opid] pid file [$pid_file]...\n" if $opid > 0;
+  print "status: stopping server [$worker_pkg] pid [$opid] pid file [$pid_file]...\n" if $opid > 0;
   pidfile_kill_and_remove( $pid_file, 15, '4s', 9 ); # TERM, 4sec, KILL
   if( $opt_stop and ! $opt_restart )
     {
@@ -324,7 +338,7 @@ else
   {
   if( $opt_stop and ! $opt_restart )
     {
-    print "status: server [$server_pkg] NOT RUNNING, nothing to do...\n";
+    print "status: server [$worker_pkg] NOT RUNNING, nothing to do...\n";
     exit(220);
     }
   }
@@ -346,15 +360,15 @@ if( $opt_preload )
   print "info: preloading all data...\n";
   de_boot_preload();
   }
-print "info: starting server [$server_pkg] main listen loop on port [$opt_listen_port]...\n";
+print "info: starting server [$worker_pkg] main listen loop on port [$opt_listen_port]...\n";
 
 eval
   {
-  require $server_file;
+  require $worker_file;
   };
 if( $@ )
   {
-  print "error: cannot load server module [$server_pkg] from file [$server_file] reason [$@]\n";
+  print "error: cannot load server module [$worker_pkg] from file [$worker_file] reason [$@]\n";
   exit(111);
   }
 
@@ -367,11 +381,11 @@ if( pidfile_create( $pid_file, STALE_CHECK => 1 ) )
   exit( 230 );
   }
 
-$srv_opt{ 'PID_ROOT' } = $pid_file;
-
+$srv_opt{ 'PID_ROOT'   } = $pid_file;
+$srv_opt{ 'LOG_PREFIX' } = $log_prefix;
 de_log( "status: server started with pid [$$]" );
 
-$srv_opt{ 'WORKER' } = $server_pkg;
+$srv_opt{ 'WORKER' } = $worker_pkg;
 
 my $err = Decor::Core::Net::Waiter->new( %srv_opt )->run();
 if( $err == 100 )
