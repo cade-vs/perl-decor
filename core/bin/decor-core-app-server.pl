@@ -122,24 +122,22 @@ while( @ARGV )
   if( /^-k(\d+)?\z/ )
     {
     $opt_prefork = $1 // shift;
-    die "error: invalid process count [$opt_prefork] for -k, number expected\n" unless $opt_prefork =~ /^\d+\z/; #cc20261218
-    $opt_prefork = 1 if $opt_prefork < 1; #cc20261218 -k means prefork mode, 0 would be forking mode
+    die "error: invalid process count [$opt_prefork] for -k, number expected\n" unless $opt_prefork =~ /^\d+\z/;
+    $opt_prefork = 1 if $opt_prefork < 1; # -k means prefork mode, low cap
     print "status: option: run in prefork mode, spawning initial $opt_prefork processes\n";
     next;
     }
-  #-if( /^-x\z/ )
-  if( /^-x(\d+)?\z/ ) #cc20261217 same as -k and -p: -x4 or -x 4
+  if( /^-x(\d+)?\z/ ) #same as -k and -p: -x4 or -x 4
     {
     #-$opt_maxfork = shift;
-    $opt_maxfork = $1 // shift; #cc20261217
-    die "error: invalid process count [$opt_maxfork] for -x, number expected\n" unless $opt_maxfork =~ /^\d+\z/; #cc20261218
+    $opt_maxfork = $1 // shift;
+    die "error: invalid process count [$opt_maxfork] for -x, number expected\n" unless $opt_maxfork =~ /^\d+\z/;
     print "status: option: max fork $opt_maxfork processes\n";
     next;
     }
   if( /^-p(\d+)?\z/ )
     {
     $opt_listen_port = $1 // shift;
-    #-die "error: invalid port [$opt_listen_port] for -p, number expected\n" unless $opt_listen_port =~ /^\d+\z/; #cc20261218
     die "error: invalid port [$opt_listen_port] for -p, number 1..65535 expected\n" unless $opt_listen_port =~ /^\d+\z/ and $opt_listen_port >= 1 and $opt_listen_port <= 65535; #cc20261218
     print "status: option: listening on port [$opt_listen_port]\n";
     next;
@@ -166,22 +164,20 @@ while( @ARGV )
     $DE_LOG_TO_FILES      = 1 if index( $rflags, 's' ) >= 0; # enable split files
     $DE_LOG_STDERR_COLORS = 1 if index( $rflags, 'c' ) >= 0; # enable colors for all logs
 
-    #-print "status: option: forwarding logs to STDERR\n";
-    print "status: option: forwarding logs to STDERR\n" if $DE_LOG_TO_STDERR; #cc20261218 not with -rf (files only)
-    print "status: option: logging to " . ( $DE_LOG_TO_FILES == 1 ? "split log files" : "single global log file" ) . "\n" if $DE_LOG_TO_FILES; #cc20261218
+    print "status: option: forwarding logs to STDERR\n" if $DE_LOG_TO_STDERR; # not with -rf (files only)
+    print "status: option: logging to " . ( $DE_LOG_TO_FILES == 1 ? "split log files" : "single global log file" ) . "\n" if $DE_LOG_TO_FILES;
     next;
     }
   if( /^-t\z/ )
     {
     $opt_net_protocols = shift;
-    #cc20261218 protocol types are lowercase latin letters, unknown ones are reported later by socket_protocols_allow()
+    # protocol types are lowercase latin letters, unknown ones are reported later by socket_protocols_allow()
     die "error: invalid or missing network protocol types [$opt_net_protocols] for -t, lowercase letters expected\n" unless $opt_net_protocols =~ /^[a-z]+\z/;
     print "status: option: allowed network protocols [$opt_net_protocols]\n";
     next;
     }
   if( /^-sc\z/ )
     {
-    #cc20261217 die messages end with \n (no "at ... line N.")
     die "error: SSL not available: $no_ssl\n" if $no_ssl;
     $opt_ssl{ 'SSL_cert_file' } = shift;
     die "error: cannot read SSL server certificate file [$opt_ssl{ 'SSL_cert_file' }]\n" unless -r $opt_ssl{ 'SSL_cert_file' };
@@ -191,7 +187,6 @@ while( @ARGV )
     }
   if( /^-sk\z/ )
     {
-    #cc20261217 die messages end with \n (no "at ... line N.")
     die "error: SSL not available: $no_ssl\n" if $no_ssl;
     $opt_ssl{ 'SSL_key_file' } = shift;
     die "error: cannot read SSL server certificate key [$opt_ssl{ 'SSL_key_file' }]\n" unless -r $opt_ssl{ 'SSL_key_file' };
@@ -201,20 +196,19 @@ while( @ARGV )
     }
   if( /^-su\z/ )
     {
-    #cc20261217 die messages end with \n (no "at ... line N.")
     die "error: SSL not available: $no_ssl\n" if $no_ssl;
     $opt_ssl{ 'SSL_ca_file' } = shift;
     die "error: cannot read SSL server trusted certificates [$opt_ssl{ 'SSL_ca_file' }]\n" unless -r $opt_ssl{ 'SSL_ca_file' };
     print "status: option: SSL server trusted certificates [$opt_ssl{ 'SSL_ca_file' }]\n";
-    $opt_ssl{ 'SSL_verify_mode' } = IO::Socket::SSL::SSL_VERIFY_PEER();
+    # VERIFY_PEER alone lets clients without certificate in, -su must require one
+    $opt_ssl{ 'SSL_verify_mode' } = IO::Socket::SSL::SSL_VERIFY_PEER() | IO::Socket::SSL::SSL_VERIFY_FAIL_IF_NO_PEER_CERT();
     $opt_ssl{ 'SSL' } = 1;
     next;
     }
   if( /^-(e)\z/i )
     {
     $opt_preload  = $1 eq 'E';
-    #-$opt_app_name = lc shift @ARGV;
-    #cc20261217 check app name right here, so a following option is not taken as name
+    # check app name right here, so a following option is not taken as name
     $opt_app_name = shift @ARGV;
     if( $opt_app_name !~ /^[A-Za-z_0-9]+\z/ )
       {
@@ -230,7 +224,7 @@ while( @ARGV )
     {
     my $level = de_debug_inc();
     #-print "status: option: debug level raised, now is [$level] \n";
-    print "status: option: debug level raised, now is [$level]\n"; #cc20261218 no space before \n
+    print "status: option: debug level raised, now is [$level]\n";
     next;
     }
   if( /^-z\z/ )
@@ -272,14 +266,8 @@ if( $opt_app_name eq '' )
   exit 1;
   }
 
-#cc20261217 app name format is checked when -e/-E is parsed
-#-if( $opt_app_name !~ /^[A-Z_0-9]+\z/i )
-#-  {
-#-  print "error: invalid application name [$opt_app_name]\n";
-#-  exit 1;
-#-  }
 
-#cc20261217 -sk/-su without server certificate cannot listen, fail early
+# -sk/-su without server certificate cannot listen, fail early
 if( $opt_ssl{ 'SSL' } and ! $opt_ssl{ 'SSL_cert_file' } )
   {
   print "error: SSL options (-sk, -su) require server certificate file (-sc)\n";
