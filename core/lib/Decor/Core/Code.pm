@@ -12,6 +12,7 @@ use strict;
 
 use Data::Dumper;
 use Data::Lock qw( dlock dunlock );
+use Symbol qw( delete_package ); #cc20261214 de_code_reset_map() unloads code packages
 
 use Exception::Sink;
 
@@ -47,6 +48,9 @@ sub de_code_get_map
   my $file = de_core_subtype_file_find( $ctype, 'pm', $name );
   return undef unless $file;
 
+  #cc20261214 file is recorded before require, so de_code_reset_map() can
+  #cc20261214 unload it also when loading or namespace checks below fail
+  $CODE_CACHE{ 'CODE_FILES' }{ $ctype }{ $name } = $file;
 
   eval
     {
@@ -97,6 +101,11 @@ sub de_code_exists
   return 1;
 }
 
+#cc20261214 de_code_reset_map( '*' ), de_code_reset_map( $ctype ) or
+#cc20261214 de_code_reset_map( $ctype, $name ) drops code maps and unloads the
+#cc20261214 code loaded for them: package decor::<ctype>::<name> is deleted
+#cc20261214 (stale triggers must not be found by the next load) and the file
+#cc20261214 is removed from %INC (so the next de_code_get_map() loads it again)
 sub de_code_reset_map
 {
   my $ctype = lc shift;
@@ -104,14 +113,53 @@ sub de_code_reset_map
 
   if( $ctype eq '*' )
     {
-    delete $CODE_CACHE{ 'CODE_MAPS' };
+#-    delete $CODE_CACHE{ 'CODE_MAPS' };
+    __code_unload( $_ ) for keys %{ $CODE_CACHE{ 'CODE_FILES' } || {} }; #cc20261214
+    delete $CODE_CACHE{ 'CODE_MAPS'  }; #cc20261214
+    delete $CODE_CACHE{ 'CODE_FILES' }; #cc20261214
     return 1;
     }
   
-  delete $CODE_CACHE{ 'CODE_MAPS' }{ $ctype }{ $name } if $ctype and $name;
-  delete $CODE_CACHE{ 'CODE_MAPS' }{ $ctype }          if $ctype;
+#-  delete $CODE_CACHE{ 'CODE_MAPS' }{ $ctype }{ $name } if $ctype and $name;
+#-  delete $CODE_CACHE{ 'CODE_MAPS' }{ $ctype }          if $ctype;
+  #cc20261214 with name only that map is reset, it reset the whole ctype too
+  #cc20261214 (missing elsif)
+  if( $ctype and $name )
+    {
+    __code_unload( $ctype, $name );
+    delete $CODE_CACHE{ 'CODE_MAPS'  }{ $ctype }{ $name };
+    delete $CODE_CACHE{ 'CODE_FILES' }{ $ctype }{ $name };
+    }
+  elsif( $ctype )
+    {
+    __code_unload( $ctype );
+    delete $CODE_CACHE{ 'CODE_MAPS'  }{ $ctype };
+    delete $CODE_CACHE{ 'CODE_FILES' }{ $ctype };
+    }
   
   return 1;
+}
+
+#cc20261214 unloads code of one map ( $ctype, $name ) or of all maps of $ctype:
+#cc20261214 deletes the package and the %INC entry of each loaded file
+sub __code_unload
+{
+  my $ctype = shift;
+  my $name  = shift;
+
+  my $files = $CODE_CACHE{ 'CODE_FILES' }{ $ctype } or return 0;
+  my @names = defined $name && $name ne '' ? ( $name ) : keys %$files;
+
+  my $count = 0;
+  for my $n ( @names )
+    {
+    next unless exists $files->{ $n };
+    delete_package( "decor::${ctype}::${n}" );
+    delete $INC{ $files->{ $n } };
+    $count++;
+    }
+
+  return $count;
 }
 
 sub de_code_exec

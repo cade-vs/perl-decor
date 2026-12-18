@@ -41,6 +41,12 @@ my $SERVER_IDLE_EXIT_ALARM     =  5*60; # seconds
 my $SERVER_IDLE_EXIT_ALARM_MIN =  1*60; # seconds
 my $SERVER_IDLE_EXIT_ALARM_MAX = 15*60; # seconds
 
+#cc20261217 worker pid file and its owner pid, set by on_start(), removed by
+#cc20261217 on_exit() or by END below, when the worker exits without on_exit()
+#cc20261217 (idle alarm exit(), die), only KILL leaves the file behind
+my $WORKER_PID_FILE;
+my $WORKER_PID_OWNER;
+
 sub break_main_loop
 {
   my $self = shift;
@@ -135,6 +141,11 @@ sub on_process
     my $cn = $socket->peer_certificate( 'cn' );
     de_log_debug( "peer certificate COMMON NAME [$cn]\n" );
     }
+
+  #cc20261214 preforked workers serve many connections: clear state which a
+  #cc20261214 previous connection may have left (no logout, manual transaction)
+  subs_disable_manual_transaction();
+  de_set_log_session( undef );
 
   $self->on_process_begin_reset( $socket );
 
@@ -344,7 +355,13 @@ sub on_start
 
   my $pid_root = $self->{ 'OPT' }{ 'PID_ROOT' } or return undef;
 
-  pidfile_create( "$pid_root.d/$$" );
+  #-pidfile_create( "$pid_root.d/$$" );
+  #cc20261217 plain file: the name is unique per pid, only this process writes it,
+  #cc20261217 pidfile_create() locking is not needed and leaves a .lock file per pid
+  dir_path_ensure( "$pid_root.d" );
+  file_save( "$pid_root.d/$$", $$ );
+  $WORKER_PID_FILE  = "$pid_root.d/$$"; #cc20261217
+  $WORKER_PID_OWNER = $$;               #cc20261217
 }
 
 #-sub on_child_exit #cc20261214 renamed to on_exit() in Net::Waiter::Worker 2.x
@@ -354,7 +371,17 @@ sub on_exit
 
   my $pid_root = $self->{ 'OPT' }{ 'PID_ROOT' } or return undef;
 
-  pidfile_remove( "$pid_root.d/$$" ) if $pid_root;
+  #-pidfile_remove( "$pid_root.d/$$" ) if $pid_root;
+  pidfile_remove( "$pid_root.d/$$" ); #cc20261218 $pid_root is checked above
+  $WORKER_PID_FILE = undef; #cc20261217 removed, END has nothing to do
+}
+
+#cc20261217 exit() without on_exit(): idle alarm handler, die in the worker
+#cc20261217 (fork pool exits with 255). owner check: processes forked by the
+#cc20261217 worker (app code) must not remove its pid file
+END
+{
+  unlink( $WORKER_PID_FILE ) if $WORKER_PID_FILE and $WORKER_PID_OWNER == $$;
 }
 
 

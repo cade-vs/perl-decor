@@ -40,7 +40,6 @@ our @ISA    = qw( Exporter );
 our @EXPORT = qw(
 
                 subs_process_xt_message
-                subs_set_boot_handler
 
                 );
 
@@ -181,45 +180,12 @@ sub subs_process_xt_message
 
 ##############################################################################
 
-# boot handler is called with application name requested by the remote
-# client when the environment is not booted yet (server serving multiple apps),
-# set by the outside world (app server), core modules must not use Boot
-my $BOOT_HANDLER;
-
-sub subs_set_boot_handler
-{
-  my $handler = shift;
-
-  boom "invalid boot handler [$handler] expected CODE ref" if $handler and ref( $handler ) ne 'CODE';
-  $BOOT_HANDLER = $handler;
-  return 1;
-}
-
 sub sub_caps
 {
   my $mi = shift;
   my $mo = shift;
 
-  my $app_name = $mi->{ 'APP_NAME' };
-  if( $app_name )
-    {
-    boom "invalid APP_NAME [$app_name]" unless de_check_name( $app_name );
-    if( de_init_done() )
-      {
-      boom "mismatched APP_NAME expected [@{[ de_app_name() ]}] got [$app_name]" unless de_app_name() eq $app_name;
-      }
-    else
-      {
-      boom "cannot boot APP_NAME [$app_name] no boot handler is set" unless $BOOT_HANDLER;
-      $BOOT_HANDLER->( $app_name );
-      }
-    }
-  else
-    {
-    boom "APP_NAME is required, no application is booted yet" unless de_init_done();
-    }
-
-  $mo->{ 'VER'   } = de_version();
+#  $mo->{ 'VER'   } = de_version();
   $mo->{ 'UTIME' } = time();
 
   $mo->{ 'XS'    } = 'OK';

@@ -2,7 +2,7 @@
 ##############################################################################
 ##
 ##  Decor application machinery core
-##  2014-2021 (c) Vladi Belperchinov-Shabanski "Cade"
+##  2014-2026 (c) Vladi Belperchinov-Shabanski "Cade"
 ##  <cade@noxrun.com> <cade@bis.bg> <cade@cpan.org>
 ##
 ##  LICENSE: GPLv2
@@ -13,9 +13,14 @@ use lib ( map { die "invalid DECOR_CORE_ROOT dir [$_]\n" unless -d; ( "$_/core/l
 use open ':std', ':encoding(UTF-8)';
 
 use Data::Tools;
-use Data::Tools::Process 1.51;
+#-use Data::Tools::Process 1.51;
+use Data::Tools::Process 1.65; #cc20261218 pidfile_create() lock and EPERM stale check
+use IO::Socket::INET; #cc20261217 port_is_free() for -restart
+use Net::Tools                    1.60;
 use Net::Tools::Socket::Protocols 1.60;
-use Net::Waiter 2.21; #cc20261214 server (supervisor), connections are handled by the WORKER class
+use POSIX qw( EPERM );
+#-use Net::Waiter 2.21; #cc20261214 server (supervisor), connections are handled by the WORKER class
+#cc20261216 Net::Waiter is loaded by Decor::Core::Net::Waiter below
 
 use Decor::Core::Env;
 use Decor::Core::Boot;
@@ -23,21 +28,11 @@ use Decor::Core::Debug;
 use Decor::Core::Log;
 use Decor::Core::DSN;
 use Decor::Core::Subs;
+use Decor::Core::Net::Waiter;
 use Decor::Core::Net::Server::App;
 use Decor::Shared::Utils;
 
 INIT { $| = 1; }
-
-#cc20261214 Net::Waiter 2.x server with Decor logging (fork errors, listen
-#cc20261214 socket errors etc. go to the Decor log instead of STDERR)
-{
-package Decor::Core::Net::Waiter;
-use parent -norequire, qw( Net::Waiter );
-use Decor::Core::Log;
-
-sub log       { shift; de_log( $_ )       for @_; }
-sub log_debug { shift; de_log_debug( $_ ) for @_; }
-}
 
 my $DEFAULT_SERVER_MODULE_PREFIX = "Decor::Core::Net::Server::";
 my $DEFAULT_SERVER_MODULE        = "App";
@@ -58,15 +53,19 @@ my $opt_daemonize;
 
 eval { require IO::Socket::SSL; };
 my $no_ssl = $@ if $@;
+chomp( $no_ssl ); #cc20261217 used in die messages which end with \n
 
 our $help_text = <<END;
 usage: $0 <options>
 options:
     -p port    -- port number for incoming connections (default $opt_listen_port)
     -f         -- run in foreground (no fork) mode
-    -k cnt     -- run in prefork mode, start initial 'cnt' processes.
+    -k cnt     -- run in prefork mode, start initial 'cnt' processes
     -x cnt     -- fork maximum 'cnt' processes (also for prefork mode)
-    -e app     -- preload application (will serve only single app)
+    -e app     -- application to serve (required, -e or -E)
+                  app data is loaded on demand by the worker processes
+    -E app     -- same as -e but preload all application data before
+                  forking (for both forking and prefork modes)
     -t types   -- allowed network protocol types (default $opt_net_protocols)
                   j=json s=stacker e=sereal h=hash2str H=hash2str_url
                   b=binary p=storable (unsafe, trusted clients only)
@@ -76,17 +75,17 @@ options:
     -rr        -- log to both files and STDERR
     -rc        -- use ANSI-colored STDERR log messages (same as -rrc)
     -g         -- use single log file (no detail split)
-    -u srvmod  -- server module (default: App) AVOID IF UNSURE! USE -e FIRST!
+    -u srvmod  -- server module (default: App) AVOID IF UNSURE!
     -sc cert   -- file with SSL/X509 certificate
-    -sk key    -- file with SSl/X509 certificate key
+    -sk key    -- file with SSL/X509 certificate key
     -su bundle -- file with trusted SSL/X509 certificate issuers
                   if -su given, all clients' certificates will be verified!
     -z         -- daemonize process (detach from controlling terminal)
-    -stop      -- same <system,srvmod,port> server will be stopped only
+    -stop      -- same <app,srvmod,port> server will be stopped only
     -restart   -- same as -stop but current server will be started
     --         -- end of options
 notes:
-  * without -e, application name is taken from the remote client (CAPS)
+  * each server serves only one application, given with -e or -E
   * options cannot be grouped: -fd is invalid, correct is: -f -d
 END
 
@@ -114,27 +113,34 @@ while( @ARGV )
   if( /^-k(\d+)?\z/ )
     {
     $opt_prefork = $1 // shift;
+    die "error: invalid process count [$opt_prefork] for -k, number expected\n" unless $opt_prefork =~ /^\d+\z/; #cc20261218
+    $opt_prefork = 1 if $opt_prefork < 1; #cc20261218 -k means prefork mode, 0 would be forking mode
     print "status: option: run in prefork mode, spawning initial $opt_prefork processes\n";
     next;
     }
-  if( /^-x\z/ )
+  #-if( /^-x\z/ )
+  if( /^-x(\d+)?\z/ ) #cc20261217 same as -k and -p: -x4 or -x 4
     {
-    $opt_maxfork = shift;
+    #-$opt_maxfork = shift;
+    $opt_maxfork = $1 // shift; #cc20261217
+    die "error: invalid process count [$opt_maxfork] for -x, number expected\n" unless $opt_maxfork =~ /^\d+\z/; #cc20261218
     print "status: option: max fork $opt_maxfork processes\n";
     next;
     }
   if( /^-p(\d+)?\z/ )
     {
     $opt_listen_port = $1 // shift;
+    #-die "error: invalid port [$opt_listen_port] for -p, number expected\n" unless $opt_listen_port =~ /^\d+\z/; #cc20261218
+    die "error: invalid port [$opt_listen_port] for -p, number 1..65535 expected\n" unless $opt_listen_port =~ /^\d+\z/ and $opt_listen_port >= 1 and $opt_listen_port <= 65535; #cc20261218
     print "status: option: listening on port [$opt_listen_port]\n";
     next;
     }
   if( /^-u\z/ )
     {
-    die "-e must be specified before -u!\n" unless $opt_preload;
     $server_module = shift;
     # $server_module = uc( substr( $server_module, 0, 1 ) ) . lc( substr( $server_module, 1 ) );
-    die "invalid server module name [$server_module] check -u parameter!\n" unless de_check_pkg_name( $server_module );
+    #-die "invalid server module name [$server_module] check -u parameter!\n" unless de_check_pkg_name( $server_module );
+    die "error: invalid or missing server module name [$server_module] for -u\n" unless de_check_pkg_name( $server_module ); #cc20261218 error: prefix, as the other option errors
     print "status: option: using server module [$DEFAULT_SERVER_MODULE_PREFIX$server_module]\n";
     next;
     }
@@ -151,53 +157,69 @@ while( @ARGV )
     {
     # FIXME: cleanup logic
     $DE_LOG_TO_FILES  = 2;
+    print "status: option: using single log file\n"; #cc20261218 as the other options
     next;
     }
   if( /^-t\z/ )
     {
     $opt_net_protocols = shift;
+    #cc20261218 protocol types are lowercase latin letters, unknown ones are reported later by socket_protocols_allow()
+    die "error: invalid or missing network protocol types [$opt_net_protocols] for -t, lowercase letters expected\n" unless $opt_net_protocols =~ /^[a-z]+\z/;
     print "status: option: allowed network protocols [$opt_net_protocols]\n";
     next;
     }
   if( /^-sc\z/ )
     {
-    die "error: SSL not available: $no_ssl" if $no_ssl;
+    #cc20261217 die messages end with \n (no "at ... line N.")
+    die "error: SSL not available: $no_ssl\n" if $no_ssl;
     $opt_ssl{ 'SSL_cert_file' } = shift;
-    die "error: cannot read SSL server certificate file [$opt_ssl{ 'SSL_cert_file' }]" unless -r $opt_ssl{ 'SSL_cert_file' };
+    die "error: cannot read SSL server certificate file [$opt_ssl{ 'SSL_cert_file' }]\n" unless -r $opt_ssl{ 'SSL_cert_file' };
     print "status: option: SSL server certificate file [$opt_ssl{ 'SSL_cert_file' }]\n";
     $opt_ssl{ 'SSL' } = 1;
     next;
     }
   if( /^-sk\z/ )
     {
-    die "error: SSL not available: $no_ssl" if $no_ssl;
+    #cc20261217 die messages end with \n (no "at ... line N.")
+    die "error: SSL not available: $no_ssl\n" if $no_ssl;
     $opt_ssl{ 'SSL_key_file' } = shift;
-    die "error: cannot read SSL server certificate key [$opt_ssl{ 'SSL_key_file' }]" unless -r $opt_ssl{ 'SSL_key_file' };
+    die "error: cannot read SSL server certificate key [$opt_ssl{ 'SSL_key_file' }]\n" unless -r $opt_ssl{ 'SSL_key_file' };
     print "status: option: SSL server certificate key [$opt_ssl{ 'SSL_key_file' }]\n";
     $opt_ssl{ 'SSL' } = 1;
     next;
     }
   if( /^-su\z/ )
     {
-    die "error: SSL not available: $no_ssl" if $no_ssl;
+    #cc20261217 die messages end with \n (no "at ... line N.")
+    die "error: SSL not available: $no_ssl\n" if $no_ssl;
     $opt_ssl{ 'SSL_ca_file' } = shift;
-    die "error: cannot read SSL server trusted certificates [$opt_ssl{ 'SSL_ca_file' }]" unless -r $opt_ssl{ 'SSL_ca_file' };
+    die "error: cannot read SSL server trusted certificates [$opt_ssl{ 'SSL_ca_file' }]\n" unless -r $opt_ssl{ 'SSL_ca_file' };
     print "status: option: SSL server trusted certificates [$opt_ssl{ 'SSL_ca_file' }]\n";
     $opt_ssl{ 'SSL_verify_mode' } = IO::Socket::SSL::SSL_VERIFY_PEER();
     $opt_ssl{ 'SSL' } = 1;
     next;
     }
-  if( /^-e\z/ )
+  if( /^-(e)\z/i )
     {
-    $opt_preload  = 1;
-    $opt_app_name = lc shift @ARGV;
-    print "status: option: preload application, will serve single app\n";
+    $opt_preload  = $1 eq 'E';
+    #-$opt_app_name = lc shift @ARGV;
+    #cc20261217 check app name right here, so a following option is not taken as name
+    $opt_app_name = shift @ARGV;
+    if( $opt_app_name !~ /^[A-Za-z_0-9]+\z/ )
+      {
+      print "error: invalid or missing application name [$opt_app_name] for -$1\n";
+      exit 1;
+      }
+    $opt_app_name = lc $opt_app_name;
+    print "status: option: serve application [$opt_app_name]\n";
+    print "status: option: will preload all application data\n" if $opt_preload;
     next;
     }
   if( /^-d\z/ )
     {
     my $level = de_debug_inc();
-    print "status: option: debug level raised, now is [$level] \n";
+    #-print "status: option: debug level raised, now is [$level] \n";
+    print "status: option: debug level raised, now is [$level]\n"; #cc20261218 no space before \n
     next;
     }
   if( /^-z\z/ )
@@ -224,21 +246,33 @@ while( @ARGV )
     print $help_text;
     exit;
     }
+  if( /^-/ )
+    {
+    print "error: unknown option [$_], use -h for help\n";
+    exit 1;
+    }
   push @args, $_;
   }
 
-
-if( $opt_preload )
+# app name is mandatory (de_boot() needs it), clear message when missing
+if( $opt_app_name eq '' )
   {
-  if( $opt_app_name =~ /^[A-Z_0-9]+\z/i )
-    {
-    print "info: application name in use [$opt_app_name]\n";
-    }
-  else
-    {
-    print "error: invalid application name [$opt_app_name]\n";
-    exit 1;
-    }
+  print "error: application name is required, use -e app or -E app\n";
+  exit 1;
+  }
+
+#cc20261217 app name format is checked when -e/-E is parsed
+#-if( $opt_app_name !~ /^[A-Z_0-9]+\z/i )
+#-  {
+#-  print "error: invalid application name [$opt_app_name]\n";
+#-  exit 1;
+#-  }
+
+#cc20261217 -sk/-su without server certificate cannot listen, fail early
+if( $opt_ssl{ 'SSL' } and ! $opt_ssl{ 'SSL_cert_file' } )
+  {
+  print "error: SSL options (-sk, -su) require server certificate file (-sc)\n";
+  exit 1;
   }
 
 #-----------------------------------------------------------------------------
@@ -250,19 +284,14 @@ my %srv_opt = (
               PREFORK => $opt_prefork,
               MAXFORK => $opt_maxfork,
 
+              SIGTERM_WAIT_TIME         => 8,
+              SIGKILL_WHEN_TERM_TIMEOUT => 1,
+
               %opt_ssl
 
               );
 
-if( $opt_preload )
-  {
-  de_boot( APP_NAME => $opt_app_name, PRELOAD => 1 );
-  }
-else
-  {
-  # serving multiple apps, boot on request with app name from the remote client
-  subs_set_boot_handler( sub { de_boot( APP_NAME => shift ) } );
-  }
+de_boot( APP_NAME => $opt_app_name );
 socket_protocols_allow( $opt_net_protocols );
 
 my $server_pkg  = "$DEFAULT_SERVER_MODULE_PREFIX$server_module";
@@ -270,39 +299,54 @@ my $server_file = perl_package_to_file( $server_pkg );
 
 de_set_log_prefix( perl_package_to_file( $server_module ) );
 
-print "info: starting server [$server_pkg] main listen loop on port [$opt_listen_port]...\n";
+my $root = de_root();
+my $pid_file = "$root/var/core/$opt_app_name\_$</pid/app_server/$server_pkg.port$opt_listen_port";
 
-# root is known only after de_boot(), otherwise the same as in de_boot()
-my $root = de_init_done() ? de_root() : $ENV{ 'DECOR_CORE_ROOT' } || '/usr/local/decor';
-my $pid_app  = $opt_app_name ne '' ? $opt_app_name : '_all'; # multi-app server (no -e) has its own pid dir
-my $pid_root = "$root/var/core/$pid_app\_$</pid/app_server/$server_pkg.port$opt_listen_port";
-
-if( -e $pid_root )
+if( -e $pid_file )
   {
-  if( $opt_stop )
+  my $opid = int( file_load( $pid_file ) );
+
+  if( ! $opt_stop and ! $opt_restart and $opid > 0 and ( kill( 0, $opid ) || $! == EPERM ) )
     {
-    pidfile_kill_and_remove( $pid_root, 15, '4s', 9 ); # TERM, 4sec, KILL
-    exit(222) unless $opt_restart;
+    print "status: server [$server_pkg] is already RUNNING with pid [$opid] pid file [$pid_file]\n";
+    exit(221);
     }
-  else
+
+  print "status: stopping server [$server_pkg] pid [$opid] pid file [$pid_file]...\n" if $opid > 0;
+  pidfile_kill_and_remove( $pid_file, 15, '4s', 9 ); # TERM, 4sec, KILL
+  if( $opt_stop and ! $opt_restart )
     {
-    my $opid = int( file_load( $pid_root ) );
-    if( kill( 0, $opid ) )
-      {
-      print "server already running with pid file: $pid_root\n";
-      print "use -restart to stop it before starting new one.\n";
-      exit(211);
-      }
-    else
-      {
-      unlink( $pid_root );
-      }
+    print "status: exit\n";
+    exit(222);
     }
   }
 else
   {
-  exit(212) if $opt_stop and ! $opt_restart;
+  if( $opt_stop and ! $opt_restart )
+    {
+    print "status: server [$server_pkg] NOT RUNNING, nothing to do...\n";
+    exit(220);
+    }
   }
+
+my $free = 0;
+my $FREE_LOOP_LIMIT = 32;
+for( 1 .. $FREE_LOOP_LIMIT )
+  {
+  last if tcp_port_is_available( $opt_listen_port );
+  my $sl = $FREE_LOOP_LIMIT - $_;
+  print "status: waiting port [$opt_listen_port] to become available... [$sl] secs left\n";
+  sleep( 1 );
+  next if $sl;
+  exit(223);
+  }
+
+if( $opt_preload )
+  {
+  print "info: preloading all data...\n";
+  de_boot_preload();
+  }
+print "info: starting server [$server_pkg] main listen loop on port [$opt_listen_port]...\n";
 
 eval
   {
@@ -317,22 +361,40 @@ if( $@ )
 daemonize() if $opt_daemonize;
 de_reopen_logs();
 
-pidfile_create( $pid_root );
+if( pidfile_create( $pid_file, STALE_CHECK => 1 ) )
+  {
+  de_log( "error: cannot create pid file [$pid_file]" );
+  exit( 230 );
+  }
 
-$srv_opt{ 'PID_ROOT' } = $pid_root;
+$srv_opt{ 'PID_ROOT' } = $pid_file;
 
-print "status: server started with pid [$$]\n";
-use Data::Dumper;
-print Dumper( \%srv_opt );
-#-my $server = new $server_pkg %srv_opt; #cc20261214
-#cc20261214 Net::Waiter 2.x: server and worker are separate, $server_pkg is
-#cc20261214 the worker class (Net::Waiter::Worker subclass), all options,
-#cc20261214 PID_ROOT too, are passed to the worker objects
+de_log( "status: server started with pid [$$]" );
+
 $srv_opt{ 'WORKER' } = $server_pkg;
 
 my $err = Decor::Core::Net::Waiter->new( %srv_opt )->run();
-print "error: cannot open server port [$opt_listen_port]\n" if $err;
+if( $err == 100 )
+  {
+  de_log( "error: cannot open server port [$opt_listen_port]" );
+  }
+elsif( $err )
+  {
+  de_log( "error: server exited with error [$err]" );
+  }
+de_log( "status: exit" );
+pidfile_remove( $pid_file );
 
-print "status: exit\n" if $err;
-pidfile_remove( $pid_root );
-rmdir( "$pid_root.d" );
+if( opendir( my $dh, "$pid_file.d" ) )
+  {
+  for( readdir( $dh ) )
+    {
+    next unless /\d+/;
+    my $wpf = "$pid_file.d/$_";
+    de_log( "status: removing stale worker pid file [$wpf]" );
+    unlink( $wpf ) ;
+    }
+  closedir( $dh );
+  }
+rmdir( "$pid_file.d" );
+
